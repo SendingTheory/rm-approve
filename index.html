@@ -1,1 +1,151 @@
-<!doctype html><meta charset=utf-8><title>placeholder</title>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Reply Machine — approve draft</title>
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    margin: 0; padding: 16px; max-width: 680px; margin-inline: auto;
+    font-size: 17px; line-height: 1.45;
+  }
+  h1 { font-size: 20px; margin: 8px 0 16px; }
+  .card {
+    border: 1px solid rgba(128,128,128,.35); border-radius: 12px;
+    padding: 14px 16px; margin: 12px 0; white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .label { font-size: 13px; text-transform: uppercase; letter-spacing: .04em;
+    opacity: .65; margin: 16px 0 4px; }
+  textarea {
+    width: 100%; min-height: 220px; font: inherit; padding: 12px;
+    border: 1px solid rgba(128,128,128,.5); border-radius: 12px;
+  }
+  button {
+    display: block; width: 100%; padding: 16px; margin-top: 16px;
+    font-size: 18px; font-weight: 600; border: 0; border-radius: 12px;
+    background: #1f7a33; color: #fff; cursor: pointer;
+  }
+  button:disabled { opacity: .5; }
+  .status { padding: 14px 16px; border-radius: 12px; margin: 16px 0; font-weight: 600; }
+  .ok   { background: rgba(31,122,51,.15); }
+  .warn { background: rgba(200,140,0,.18); }
+  .err  { background: rgba(200,40,40,.15); }
+  .note { font-size: 14px; opacity: .75; }
+  #retry { background: #555; }
+</style>
+</head>
+<body>
+<h1>Reply Machine</h1>
+<div id="app"><div class="status">Loading…</div></div>
+
+<script>
+"use strict";
+// Token arrives in the URL FRAGMENT (#t=...) so it never reaches this host's
+// server logs; we strip it from the address bar / history right away.
+var API = "https://zwbmfoswsmrdvbrtaxye.supabase.co/functions/v1/approve";
+var token = new URLSearchParams(location.hash.replace(/^#/, "")).get("t") || "";
+history.replaceState(null, "", location.pathname + location.search);
+
+var app = document.getElementById("app");
+
+// All untrusted text (prospect message, draft) is set via textContent only.
+function el(tag, cls, textVal) {
+  var e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (textVal !== undefined) e.textContent = textVal;
+  return e;
+}
+function show() {
+  app.textContent = "";
+  for (var i = 0; i < arguments.length; i++) app.appendChild(arguments[i]);
+}
+function statusBox(cls, msg) { return el("div", "status " + cls, msg); }
+
+function api(payload) {
+  return fetch(API, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload)
+  }).then(function (r) { return r.json(); });
+}
+
+function decidedMsg(st) {
+  return "This draft is already decided (" + st + "). Nothing more to do.";
+}
+
+function renderDecision(d) {
+  var pieces = [];
+  pieces.push(el("div", "label", "Client " + d.client_code + " · draft #" + d.draft_id));
+  pieces.push(el("div", "label", "Prospect wrote"));
+  pieces.push(el("div", "card", d.prospect_text || "(empty)"));
+  pieces.push(el("div", "label", "Proposed reply"));
+
+  if (d.action === "edit") {
+    var ta = document.createElement("textarea");
+    ta.value = d.draft_text || "";
+    var btn = el("button", null, "Save & approve edited");
+    btn.onclick = function () {
+      var textVal = ta.value;
+      if (!textVal.trim()) { show.apply(null, pieces.concat([ta, btn, statusBox("warn", "The reply cannot be empty.")])); return; }
+      btn.disabled = true; btn.textContent = "Saving…";
+      api({ token: token, op: "edit", text: textVal }).then(function (r) {
+        if (r.already_decided) { show(statusBox("warn", decidedMsg(r.status))); return; }
+        if (r.status === "edited") {
+          show(statusBox("ok", "Saved & approved ✓ — nothing is sent to the prospect yet (sending is off)."),
+               el("p", "note", "Outbox: " + (r.outbox_status || "?") + "."));
+        } else { fail(r); }
+      }).catch(netFail);
+    };
+    pieces.push(ta, btn);
+  } else {
+    pieces.push(el("div", "card", d.draft_text || "(empty)"));
+    var ok = el("button", null, "Approve");
+    ok.onclick = function () {
+      ok.disabled = true; ok.textContent = "Approving…";
+      api({ token: token, op: "approve" }).then(function (r) {
+        if (r.already_decided) { show(statusBox("warn", decidedMsg(r.status))); return; }
+        if (r.status === "approved") {
+          show(statusBox("ok", "Approved ✓ — nothing is sent to the prospect yet (sending is off)."),
+               el("p", "note", "Outbox: " + (r.outbox_status || "?") + "."));
+        } else { fail(r); }
+      }).catch(netFail);
+    };
+    pieces.push(ok);
+  }
+  show.apply(null, pieces);
+}
+
+function fail(r) {
+  if (r && r.status === "invalid_token") {
+    show(statusBox("err", "This link is invalid or expired. Ask for a fresh approval email."));
+  } else {
+    show(statusBox("err", "Something went wrong (" + ((r && r.status) || "unknown") + "). Try again from the email link."));
+  }
+}
+function netFail() {
+  var retry = el("button", null, "Retry");
+  retry.id = "retry";
+  retry.onclick = load;
+  show(statusBox("err", "Network error — could not reach the approval service."), retry);
+}
+
+function load() {
+  if (!token) { show(statusBox("err", "No token. Open this page from an approval email link.")); return; }
+  show(statusBox("", "Loading…"));
+  api({ token: token, op: "get" }).then(function (d) {
+    if (d.status === "invalid_token") { fail(d); return; }
+    if (d.status === "not_found") { show(statusBox("err", "This draft no longer exists.")); return; }
+    if (d.status !== "proposed") { show(statusBox("warn", decidedMsg(d.status))); return; }
+    renderDecision(d);
+  }).catch(netFail);
+}
+load();
+</script>
+</body>
+</html>
